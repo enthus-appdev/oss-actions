@@ -50,6 +50,11 @@ runs:
     - name: Generate SBOM with CycloneDX
       id: generate
       uses: CycloneDX/gh-gomod-generate-sbom@efc74245d6802c8cefd925620515442756c70d8f # v2.0.0
+      env:
+        # The action looks up its releases on each run and sends this value as the
+        # Authorization header as it is, so it has to include "Bearer". Without it
+        # the request counts against GitHub's anonymous limit per IP address.
+        GITHUB_TOKEN: Bearer ${{ github.token }}
       with:
         version: ${{ inputs.cyclonedx_version }}
         args: mod -licenses -json -output ${{ inputs.output_file }} ${{ inputs.working_directory }}
