@@ -16,7 +16,9 @@ This action provides comprehensive license validation for Go projects with:
 
 The action runs through multiple focused steps:
 
-1. **SBOM Generation**: Creates CycloneDX SBOM using official action
+1. **SBOM Generation**: Creates CycloneDX SBOM using official action. The job's
+   `github.token` signs in the lookup of the cyclonedx-gomod release, so it does not
+   run into GitHub's anonymous rate limit; no permission is needed for it
 2. **SBOM Validation**: Verifies file existence and JSON structure
 3. **License Extraction**: Parses license information from components
 4. **Forbidden Check**: Compares found licenses against forbidden list
