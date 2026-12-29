@@ -128,6 +128,10 @@ for action in go-license-validator npm-license-validator; do
   check "$block" "exact documented id works" '["GPL-3.0"]' 'GPL-3.0' true 'GPL-3.0'
   check "$block" "documented id matches -only form" '["GPL-3.0-only"]' 'GPL-3.0' true 'GPL-3.0'
 
+  # cyclonedx-gomod reports golangci-lint, for example, with this spelling.
+  check "$block" "deprecated_ spelling is caught" '["deprecated_GPL-3.0+"]' 'GPL' true 'GPL'
+  check "$block" "deprecated_ LGPL is not caught by GPL" '["deprecated_LGPL-3.0+"]' 'GPL;AGPL' false ''
+
   check "$block" "permissive set passes" '["MIT","Apache-2.0","BSD-3-Clause"]' 'GPL;AGPL' false ''
   check "$block" "empty found list passes" '[]' 'GPL;AGPL' false ''
   check "$block" "matching is case-insensitive" '["gpl-3.0-only"]' 'GPL' true 'GPL'

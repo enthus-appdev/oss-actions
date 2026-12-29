@@ -4,11 +4,13 @@
 
 # A found value is an SPDX *expression*, not a bare identifier: it may combine
 # identifiers with AND / OR / WITH and parens, so it is split into identifiers
-# before matching.
+# before matching. The license detector behind cyclonedx-gomod spells some
+# identifiers "deprecated_GPL-3.0+", so that prefix is dropped.
 def identifiers:
   [ splits("[[:space:]()]+") ]
   | map(select(. != ""))
-  | map(select(ascii_downcase as $t | ["and", "or", "with"] | index($t) | not));
+  | map(select(ascii_downcase as $t | ["and", "or", "with"] | index($t) | not))
+  | map(ltrimstr("deprecated_"));
 
 # An entry names a family: "GPL" must catch "GPL-3.0-only" while leaving
 # "LGPL-3.0" and "AGPL-3.0" alone, since those are different licenses that
