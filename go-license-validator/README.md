@@ -16,14 +16,15 @@ This action provides comprehensive license validation for Go projects with:
 
 The action runs through multiple focused steps:
 
-1. **SBOM Generation**: Creates CycloneDX SBOM using official action. The job's
+1. **Module Selection**: Leaves out developer tools unless `include_dev_dependencies` is set
+2. **SBOM Generation**: Creates CycloneDX SBOM using official action. The job's
    `github.token` signs in the lookup of the cyclonedx-gomod release, so it does not
    run into GitHub's anonymous rate limit; no permission is needed for it
-2. **SBOM Validation**: Verifies file existence and JSON structure
-3. **License Extraction**: Parses license information from components
-4. **Forbidden Check**: Compares found licenses against forbidden list
-5. **Report Generation**: Creates detailed GitHub Step Summary
-6. **Status Handling**: Outputs results and handles failure conditions
+3. **SBOM Validation**: Verifies file existence and JSON structure
+4. **License Extraction**: Parses license information from components
+5. **Forbidden Check**: Compares found licenses against forbidden list
+6. **Report Generation**: Creates detailed GitHub Step Summary
+7. **Status Handling**: Outputs results and handles failure conditions
 
 ## Inputs
 
@@ -34,7 +35,12 @@ The action runs through multiple focused steps:
 | `output_file` | Output file for the generated SBOM | No | `sbom.json` |
 | `cyclonedx_version` | Version of cyclonedx-gomod to use | No | `v1` |
 | `fail_on_forbidden` | Whether to fail the action when forbidden licenses are found | No | `true` |
-| `include_dev_dependencies` | Include development dependencies in the scan | No | `false` |
+| `include_dev_dependencies` | Also check modules that only the `tool` directives in `go.mod` need | No | `false` |
+
+The check covers every module that your code and its tests need. A developer tool
+in a `tool` directive, and the modules only it needs, are left out by default. In a
+Go workspace (`go.work`) this is not possible: the tools are checked too, with a
+warning. A tool that is imported in a `tools.go` file counts as your code.
 
 
 ### How `forbidden_licenses` is matched
@@ -337,6 +343,7 @@ The action is designed with a modular pipeline architecture that provides:
 
 | Step | ID | Purpose | Key Outputs |
 |------|----|---------| ------------|
+| Select Modules | `scope` | Leaves out developer tools | `go_flags` |
 | Generate SBOM | `generate` | Creates SBOM using CycloneDX | SBOM file |
 | Validate SBOM | `validate-sbom` | Checks file validity | `sbom_valid`, `sbom_file` |
 | Extract Licenses | `extract-licenses` | Parses license data | `licenses_found`, `total_components` |
@@ -361,7 +368,7 @@ The action is designed with a modular pipeline architecture that provides:
 ### No Licenses Detected
 - **Step**: `Extract license information`
 - **Cause**: Some packages may not have license information in go.mod
-- **Solution**: Run with `include_dev_dependencies: true` to include test dependencies
+- **Solution**: Run with `include_dev_dependencies: true` to include developer tools
 - **Note**: Check if licenses are declared in package source code vs go.mod
 
 ### False Positives/Negatives
