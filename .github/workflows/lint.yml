@@ -81,6 +81,9 @@ jobs:
       - name: Forbidden-license matching
         run: bash test/forbidden-matching_test.sh
 
+      - name: Developer tools in go.mod
+        run: bash test/go-tools_test.sh
+
   workflow:
     name: actionlint
     runs-on: ubuntu-latest

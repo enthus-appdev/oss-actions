@@ -23,7 +23,7 @@ inputs:
     required: false
     default: 'true'
   include_dev_dependencies:
-    description: 'Include development dependencies in the scan'
+    description: 'Also check modules that only the tool directives in go.mod need'
     required: false
     default: 'false'
 
@@ -47,6 +47,40 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    - name: Select the modules to check
+      id: scope
+      shell: bash
+      env:
+        WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        INCLUDE_DEV_DEPENDENCIES: ${{ inputs.include_dev_dependencies }}
+      run: |
+        cd "$WORKING_DIRECTORY"
+        GO_FLAGS=$(go env GOFLAGS)
+
+        if [[ "$INCLUDE_DEV_DEPENDENCIES" != "true" ]]; then
+          # cyclonedx-gomod lists every module that go.mod needs, also for its tool
+          # directives. Those run at build time and are not part of the product, so
+          # the SBOM is made from a copy of go.mod without them.
+          TOOLS=$(go mod edit -json | jq -r '.Tool[]?.Path')
+          GO_WORK=$(go env GOWORK)
+          if [[ -n "$TOOLS" && -n "$GO_WORK" && "$GO_WORK" != "off" ]]; then
+            echo "::warning::Go cannot use a copy of go.mod in a workspace, so the tool directives are checked too"
+          elif [[ -n "$TOOLS" ]]; then
+            SCOPE_DIR=$(mktemp -d "$RUNNER_TEMP/license-scope.XXXXXX")
+            cp go.mod "$SCOPE_DIR/go.mod"
+            if [[ -f go.sum ]]; then
+              cp go.sum "$SCOPE_DIR/go.sum"
+            fi
+            while read -r tool; do
+              go mod edit -droptool="$tool" "$SCOPE_DIR/go.mod"
+              echo "Not checked, developer tool: $tool"
+            done <<< "$TOOLS"
+            GO_FLAGS="${GO_FLAGS:+$GO_FLAGS }'-modfile=$SCOPE_DIR/go.mod'"
+          fi
+        fi
+
+        echo "go_flags=$GO_FLAGS" >> "$GITHUB_OUTPUT"
+
     - name: Generate SBOM with CycloneDX
       id: generate
       uses: CycloneDX/gh-gomod-generate-sbom@efc74245d6802c8cefd925620515442756c70d8f # v2.0.0
@@ -55,9 +89,12 @@ runs:
         # Authorization header as it is, so it has to include "Bearer". Without it
         # the request counts against GitHub's anonymous limit per IP address.
         GITHUB_TOKEN: Bearer ${{ github.token }}
+        GOFLAGS: ${{ steps.scope.outputs.go_flags }}
       with:
         version: ${{ inputs.cyclonedx_version }}
-        args: mod -licenses -json -output ${{ inputs.output_file }} ${{ inputs.working_directory }}
+        # Without -test, cyclonedx-gomod also drops a shipped module when a test of
+        # this module imports it directly.
+        args: mod -test -licenses -json -output ${{ inputs.output_file }} ${{ inputs.working_directory }}
     
     - name: Validate SBOM generation
       id: validate-sbom
