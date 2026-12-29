@@ -31,6 +31,40 @@ open(out, "w").write(block)
 PY
 }
 
+# extract_step pulls the whole run block of one step out of an action.yml, so it
+# can run the way the runner runs it.
+extract_step() {
+  local action="$1" id="$2" out="$3"
+  python3 - "$action" "$id" "$out" <<'PY'
+import sys
+
+action, step, out = sys.argv[1:4]
+lines = open(action).read().split("\n")
+i = lines.index(f"      id: {step}")
+i = lines.index("      run: |", i) + 1
+block = []
+while i < len(lines) and (not lines[i].strip() or lines[i].startswith(" " * 8)):
+    block.append(lines[i][8:])
+    i += 1
+open(out, "w").write("\n".join(block) + "\n")
+PY
+}
+
+# run_step runs an extracted step with the shell options of a composite action.
+run_step() {
+  bash --noprofile --norc -eo pipefail "$1"
+}
+
+expect() { # desc got want
+  if [[ "$2" == "$3" ]]; then
+    pass=$((pass + 1))
+    echo "  PASS  $1"
+  else
+    fail=$((fail + 1))
+    echo "  FAIL  $1 -> got '$2', want '$3'"
+  fi
+}
+
 # run_case evaluates the extracted block for one (found, forbidden) pair and
 # echoes the two outputs the action derives from it.
 #
@@ -68,6 +102,7 @@ for action in go-license-validator npm-license-validator; do
   block="$work/$action.sh"
   mkdir -p "$(dirname "$block")"
   extract_block "$repo_root/$action/action.yml" "$block"
+  export GITHUB_ACTION_PATH="$repo_root/$action"
 
   # SPDX identifiers carry a version suffix, so a family entry has to match the
   # whole family. This is the case the exact-match implementation missed: with
@@ -97,6 +132,55 @@ for action in go-license-validator npm-license-validator; do
   check "$block" "empty found list passes" '[]' 'GPL;AGPL' false ''
   check "$block" "matching is case-insensitive" '["gpl-3.0-only"]' 'GPL' true 'GPL'
   check "$block" "every matched family is reported" '["GPL-2.0","AGPL-3.0"]' 'GPL;AGPL' true 'GPL, AGPL'
+
+  export GITHUB_OUTPUT="$work/$action.output" GITHUB_STEP_SUMMARY="$work/$action.summary"
+  export SBOM_FILE="$work/$action.sbom.json" OUTPUT_FILE="$work/$action.sbom.json"
+  extract_step "$repo_root/$action/action.yml" extract-licenses "$work/$action.extract.sh"
+  extract_step "$repo_root/$action/action.yml" check-forbidden "$work/$action.check.sh"
+  extract_step "$repo_root/$action/action.yml" generate-report "$work/$action.report.sh"
+
+  # A failing check must fail the step. Reporting "nothing forbidden" would let
+  # the build pass without a check. The first input makes jq stop with an error
+  # (a number is no license), the second cannot be parsed.
+  for broken in '[5]' '["MIT"'; do
+    : > "$GITHUB_OUTPUT"
+    status=0
+    LICENSES_FOUND="$broken" FORBIDDEN_LICENSES='GPL' run_step "$work/$action.check.sh" > /dev/null 2>&1 || status=$?
+    expect "check stops on unusable input $broken" "$status|$(grep -c forbidden_found "$GITHUB_OUTPUT" || true)" '1|0'
+  done
+
+  echo '{"components":["a"]}' > "$SBOM_FILE"
+  : > "$GITHUB_OUTPUT"
+  status=0
+  run_step "$work/$action.extract.sh" > /dev/null 2>&1 || status=$?
+  expect "extraction stops on an SBOM it cannot read" "$status|$(grep -c licenses_found "$GITHUB_OUTPUT" || true)" '1|0'
+
+  # The table names the components behind a family match, one row each.
+  python3 - "$action" "$SBOM_FILE" <<'PY'
+import json, sys
+
+action, out = sys.argv[1:3]
+found = {
+    "lib-only": ["GPL-3.0-only"],
+    "lib-exact": ["GPL"],
+    "lib-two": ["AGPL-3.0", "MIT", "GPL-2.0-or-later"],
+    "lib-lesser": ["LGPL-3.0"],
+    "lib-mit": ["MIT"],
+}
+components = []
+for name, ids in found.items():
+    licenses = [{"license": {"id": i}} for i in ids]
+    key = {"licenses": licenses} if action.startswith("npm") else {"evidence": {"licenses": licenses}}
+    components.append({"name": name, **key})
+json.dump({"bomFormat": "CycloneDX", "components": components}, open(out, "w"))
+PY
+  : > "$GITHUB_STEP_SUMMARY"
+  FORBIDDEN_FOUND=true FORBIDDEN_DETAILS='GPL, AGPL' FORBIDDEN_LIST='GPL;AGPL' LICENSES_FOUND='[]' \
+    COMPONENTS_WITH_LICENSES=5 TOTAL_COMPONENTS=5 WORKING_DIRECTORY=. \
+    run_step "$work/$action.report.sh" > /dev/null
+  expect "report lists the components behind a family match" \
+    "$(sed -n '/| Component | Forbidden License |/,/^$/p' "$GITHUB_STEP_SUMMARY" | grep '^| lib' | tr '\n' ' ')" \
+    '| lib-only | GPL-3.0-only | | lib-exact | GPL | | lib-two | AGPL-3.0, GPL-2.0-or-later | '
 done
 
 echo

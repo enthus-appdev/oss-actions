@@ -54,6 +54,9 @@ identifier in a dependency's SPDX expression:
 An entry naming a full identifier (`GPL-3.0`) still works, and also matches the
 modern `-only` / `-or-later` spellings that identifier predates.
 
+If the found licenses cannot be read or compared, the step fails. This does not
+depend on `fail_on_forbidden`: a check that could not run is not a passed check.
+
 ## Outputs
 
 | Output | Description |
