@@ -107,7 +107,8 @@ runs:
         echo "total_components=$TOTAL_COMPONENTS" >> "$GITHUB_OUTPUT"
         echo "components_with_licenses=$COMPONENTS_WITH_LICENSES" >> "$GITHUB_OUTPUT"
 
-        if ! LICENSES_FOUND=$(jq -c '[.components[]? | (.licenses // .evidence.licenses // [])[]? | .license.id // .license.name // "Unknown"] | unique | sort' "$SBOM_FILE"); then
+        if ! LICENSES_FOUND=$(jq -c -L "$GITHUB_ACTION_PATH/../lib" \
+          'include "forbidden-licenses"; [.components[]? | license_values] | unique' "$SBOM_FILE"); then
           echo "::error::Could not read the licenses from $SBOM_FILE"
           exit 1
         fi
@@ -125,38 +126,16 @@ runs:
         FORBIDDEN_LICENSES: ${{ inputs.forbidden_licenses }}
         LICENSES_FOUND: ${{ steps.extract-licenses.outputs.licenses_found }}
       run: |
-        IFS=';' read -ra FORBIDDEN_ARRAY <<< "$FORBIDDEN_LICENSES"
-
+        # An error here must not read as "nothing forbidden".
+        if ! FORBIDDEN_LIST=$(jq -nr -L "$GITHUB_ACTION_PATH/../lib" --arg list "$FORBIDDEN_LICENSES" \
+          'include "forbidden-licenses"; input | forbidden_entries($list) | join(";")' <<< "$LICENSES_FOUND"); then
+          echo "::error::Could not check the found licenses against '$FORBIDDEN_LICENSES'"
+          exit 1
+        fi
+        FORBIDDEN_DETAILS="${FORBIDDEN_LIST//;/, }"
         FORBIDDEN_FOUND=false
-        FORBIDDEN_DETAILS=""
-        FORBIDDEN_LIST=""
-
-        if [[ "$LICENSES_FOUND" != "[]" && "$LICENSES_FOUND" != "" ]]; then
-          for forbidden in "${FORBIDDEN_ARRAY[@]}"; do
-            forbidden=$(echo "$forbidden" | xargs)
-            if [[ -n "$forbidden" ]]; then
-              # jq -e exits 0 for a match and 1 for none. Any other status is an
-              # error, and an error must not read as "nothing forbidden".
-              status=0
-              jq -e -L "$GITHUB_ACTION_PATH/../lib" --arg forbidden "$forbidden" \
-                'include "forbidden-licenses"; any(.[]; forbidden_by($forbidden))' \
-                <<< "$LICENSES_FOUND" > /dev/null || status=$?
-              if [[ "$status" -gt 1 ]]; then
-                echo "::error::Could not check the found licenses against '$forbidden' (jq exit status $status)"
-                exit 1
-              fi
-              if [[ "$status" -eq 0 ]]; then
-                FORBIDDEN_FOUND=true
-                if [[ -n "$FORBIDDEN_DETAILS" ]]; then
-                  FORBIDDEN_DETAILS="$FORBIDDEN_DETAILS, $forbidden"
-                  FORBIDDEN_LIST="$FORBIDDEN_LIST;$forbidden"
-                else
-                  FORBIDDEN_DETAILS="$forbidden"
-                  FORBIDDEN_LIST="$forbidden"
-                fi
-              fi
-            fi
-          done
+        if [[ -n "$FORBIDDEN_LIST" ]]; then
+          FORBIDDEN_FOUND=true
         fi
 
         echo "forbidden_found=$FORBIDDEN_FOUND" >> "$GITHUB_OUTPUT"
@@ -224,7 +203,7 @@ runs:
           echo "| License | Component Count |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---------|-----------------|" >> "$GITHUB_STEP_SUMMARY"
 
-          jq -r '.components[]? | (.licenses // .evidence.licenses // [])[]? | .license.id // .license.name // "Unknown"' \
+          jq -r -L "$GITHUB_ACTION_PATH/../lib" 'include "forbidden-licenses"; .components[]? | license_values' \
             "$SBOM_FILE" 2>/dev/null | sort | uniq -c | sort -rn | while read -r count license; do
             if [[ -n "$license" && -n "$count" ]]; then
               echo "| $license | $count |" >> "$GITHUB_STEP_SUMMARY"
@@ -237,7 +216,8 @@ runs:
           echo "| Component | License |" >> "$GITHUB_STEP_SUMMARY"
           echo "|-----------|---------|" >> "$GITHUB_STEP_SUMMARY"
 
-          jq -r '.components[]? | select((.licenses // .evidence.licenses // []) | length > 0) | "| " + .name + " | " + ((.licenses // .evidence.licenses // [])[0].license.name // (.licenses // .evidence.licenses // [])[0].license.id // "Unknown") + " |"' \
+          jq -r -L "$GITHUB_ACTION_PATH/../lib" \
+            'include "forbidden-licenses"; .components[]? | .name as $name | [license_values] | select(length > 0) | "| \($name) | \(join(", ")) |"' \
             "$SBOM_FILE" 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || echo "| No detailed license information available | N/A |" >> "$GITHUB_STEP_SUMMARY"
         else
           echo "No license information found in the scanned components." >> "$GITHUB_STEP_SUMMARY"
