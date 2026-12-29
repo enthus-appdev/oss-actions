@@ -45,9 +45,15 @@ identifier in a dependency's SPDX expression:
 - `GPL` does **not** match `LGPL-3.0` or `AGPL-3.0`. Those are different
   licenses that merely contain the same letters; list them separately if you
   want them blocked (`GPL;LGPL;AGPL`).
-- Composite expressions are split on `AND` / `OR` / `WITH` and parentheses, so
-  `Apache-2.0 AND GPL-2.0` is caught by `GPL`, as is
+- In a combined license, `AND` needs every part to be allowed, so
+  `Apache-2.0 AND GPL-2.0` is caught by `GPL`. `OR` is a free choice, so
+  `MIT OR GPL-2.0` passes. It is caught only if every choice is forbidden, as
+  `GPL-2.0 OR AGPL-3.0` is by `GPL;AGPL`.
+- An exception does not change the license: `GPL` catches
   `GPL-2.0-or-later WITH GCC-exception-3.1`.
+- Only an SPDX expression with `AND` / `OR` in upper case offers a choice. In any
+  other text every word counts, so `GPL` catches `GPL-3.0 or later` and
+  `GPL-3.0 (see COPYING)`.
 
 An entry naming a full identifier (`GPL-3.0`) still works, and also matches the
 modern `-only` / `-or-later` spellings that identifier predates.
