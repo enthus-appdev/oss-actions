@@ -107,7 +107,10 @@ runs:
         echo "total_components=$TOTAL_COMPONENTS" >> "$GITHUB_OUTPUT"
         echo "components_with_licenses=$COMPONENTS_WITH_LICENSES" >> "$GITHUB_OUTPUT"
 
-        LICENSES_FOUND=$(jq -c '[.components[]? | (.licenses // .evidence.licenses // [])[]? | .license.id // .license.name // "Unknown"] | unique | sort' "$SBOM_FILE" 2>/dev/null || echo "[]")
+        if ! LICENSES_FOUND=$(jq -c '[.components[]? | (.licenses // .evidence.licenses // [])[]? | .license.id // .license.name // "Unknown"] | unique | sort' "$SBOM_FILE"); then
+          echo "::error::Could not read the licenses from $SBOM_FILE"
+          exit 1
+        fi
         echo "licenses_found=$LICENSES_FOUND" >> "$GITHUB_OUTPUT"
 
         echo "📊 Extracted license information:"
@@ -132,28 +135,17 @@ runs:
           for forbidden in "${FORBIDDEN_ARRAY[@]}"; do
             forbidden=$(echo "$forbidden" | xargs)
             if [[ -n "$forbidden" ]]; then
-              # A found value is an SPDX *expression*, not a bare identifier:
-              # it may combine identifiers with AND / OR / WITH and parens, so
-              # it is split into identifiers before matching. A forbidden entry
-              # names a family — "GPL" must catch "GPL-3.0-only" while leaving
-              # "LGPL-3.0" and "AGPL-3.0" alone, since those are different
-              # licenses that merely contain the same letters. Hence equality
-              # or the entry followed by an SPDX separator, never a bare
-              # substring. (Add "LGPL" explicitly if you want it blocked.)
-              if echo "$LICENSES_FOUND" | jq -e --arg forbidden "$forbidden" '
-                def identifiers:
-                  [ splits("[[:space:]()]+") ]
-                  | map(select(. != ""))
-                  | map(select(ascii_downcase as $t | ["and", "or", "with"] | index($t) | not));
-                def blocked($entry):
-                  (ascii_downcase) as $l
-                  | ($entry | ascii_downcase) as $f
-                  | $l == $f
-                    or ($l | startswith($f + "-"))
-                    or ($l | startswith($f + "."))
-                    or ($l | startswith($f + "+"));
-                any(.[]; identifiers | any(blocked($forbidden)))
-              ' >/dev/null 2>&1; then
+              # jq -e exits 0 for a match and 1 for none. Any other status is an
+              # error, and an error must not read as "nothing forbidden".
+              status=0
+              jq -e -L "$GITHUB_ACTION_PATH/../lib" --arg forbidden "$forbidden" \
+                'include "forbidden-licenses"; any(.[]; forbidden_by($forbidden))' \
+                <<< "$LICENSES_FOUND" > /dev/null || status=$?
+              if [[ "$status" -gt 1 ]]; then
+                echo "::error::Could not check the found licenses against '$forbidden' (jq exit status $status)"
+                exit 1
+              fi
+              if [[ "$status" -eq 0 ]]; then
                 FORBIDDEN_FOUND=true
                 if [[ -n "$FORBIDDEN_DETAILS" ]]; then
                   FORBIDDEN_DETAILS="$FORBIDDEN_DETAILS, $forbidden"
@@ -213,15 +205,10 @@ runs:
           echo "| Component | Forbidden License |" >> "$GITHUB_STEP_SUMMARY"
           echo "|-----------|-------------------|" >> "$GITHUB_STEP_SUMMARY"
 
-          IFS=';' read -ra FORBIDDEN_ARRAY <<< "$FORBIDDEN_LIST"
-          for forbidden in "${FORBIDDEN_ARRAY[@]}"; do
-            forbidden=$(echo "$forbidden" | xargs)
-            if [[ -n "$forbidden" ]]; then
-              jq -r --arg license "$forbidden" \
-                '.components[]? | select((.licenses // .evidence.licenses // [])[]? | .license.id == $license or .license.name == $license) | "| " + .name + " | " + $license + " |"' \
-                "$SBOM_FILE" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
-            fi
-          done
+          jq -r -L "$GITHUB_ACTION_PATH/../lib" --arg list "$FORBIDDEN_LIST" \
+            'include "forbidden-licenses"; forbidden_rows($list)' \
+            "$SBOM_FILE" >> "$GITHUB_STEP_SUMMARY" ||
+            echo "::warning::Could not list the components that use forbidden licenses"
           echo "" >> "$GITHUB_STEP_SUMMARY"
         else
           echo "## ✅ License Validation Passed" >> "$GITHUB_STEP_SUMMARY"
