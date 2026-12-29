@@ -1,11 +1,15 @@
 # The one definition of what a forbidden license entry matches. The pass/fail
 # decision and the tables in the report use it, so they cannot disagree.
 
-# The licenses a CycloneDX SBOM states for a component: an SPDX identifier, a
-# free name, or an SPDX expression such as "(MIT OR GPL-3.0-or-later)".
-def license_values:
-  (.licenses // .evidence.licenses // [])[]?
-  | .license.id // .license.name // .expression // "Unknown";
+# The license entries a CycloneDX SBOM has for a component, from both places it
+# can state them in.
+def licenses: ((.licenses // []) + (.evidence.licenses // []))[];
+
+# The text of a license entry: an SPDX identifier, a free name, or an SPDX
+# expression such as "(MIT OR GPL-3.0-or-later)".
+def stated: .license.id // .license.name // .expression // "Unknown";
+
+def stated_licenses: [licenses | stated] | unique;
 
 # The entries of the semicolon-separated forbidden list.
 def entries($list):
@@ -28,55 +32,63 @@ def matching($entries):
         or ($l | startswith($f + "+"))
     ));
 
-def operator: ascii_downcase | IN("and", "or", "with");
-
 # The entries that forbid an SPDX expression, empty if it is allowed. AND needs
 # every license, so one forbidden part is enough. OR is a free choice, so it is
 # forbidden only if every choice is. WITH adds an exception to a license and
 # changes nothing here. The state is the remaining tokens and the entries found.
 def expression($entries):
-  def next: (.tokens[0] // "") | ascii_downcase;
-  def drop($n): .tokens |= .[$n:];
+  def next: .tokens[0] // "";
+  def drop: .tokens |= .[1:];
+  def word: if next | IN("", "(", ")", "AND", "OR", "WITH") then error("no SPDX expression") else . end;
   def choice:
     def single:
-      if next == "(" then
-        drop(1) | choice | if next == ")" then drop(1) else error("no closing parenthesis") end
-      elif next == "" or next == ")" or (next | operator) then error("no license")
+      if next == "(" then drop | choice | if next == ")" then drop else error("no closing parenthesis") end
       else
-        .found = (.tokens[0] | matching($entries)) | drop(1)
-        | if next == "with" then drop(2) else . end
+        word | .found = (next | matching($entries)) | drop
+        | if next == "WITH" then drop | word | drop else . end
       end;
     def all:
       single
-      | until(next != "and"; .found as $before | drop(1) | single | .found += $before);
+      | until(next != "AND"; .found as $before | drop | single | .found += $before);
     all
-    | until(next != "or";
-        .found as $before | drop(1) | all
-        | .found = if ($before | length) > 0 and (.found | length) > 0 then $before + .found else [] end);
+    | until(next != "OR";
+        .found as $before | drop | all
+        | .found = if $before == [] or .found == [] then [] else $before + .found end);
   { tokens: [scan("[()]|[^\\s()]+")], found: [] }
   | choice
   | if .tokens == [] then .found else error("text after the expression") end;
 
-# The entries that forbid a license value. A free name like "GPL-3.0 (see
-# COPYING)" is no expression, so there every word counts.
-def blocking($entries):
-  . as $value
-  | try expression($entries)
-    catch ($value | [scan("[^\\s()]+") | select(operator | not) | matching($entries)[]]);
+def words($entries): [scan("[^\\s()]+") | matching($entries)[]];
 
-# The entries of the list that forbid at least one of the found licenses.
+# The entries that forbid a license entry. Only an SPDX expression offers a
+# choice. In a name every word counts: "GPL-3.0 or later" offers none, although
+# it reads like one. The same goes for an expression that cannot be parsed.
+def blocking($entries):
+  stated as $stated
+  | if .license == null and .expression != null
+    then try (.expression | expression($entries)) catch ($stated | words($entries))
+    else $stated | words($entries) end;
+
+# The entries of the list that forbid at least one license in the SBOM.
 def forbidden_entries($list):
   entries($list) as $entries
-  | [.[] | blocking($entries)[]] as $found
+  | [.components[]? | licenses | blocking($entries)[]] as $found
   | $entries | map(select(IN($found[])));
 
-# Markdown table rows for the components of a CycloneDX SBOM that use a license
-# on the list, each with the licenses that were matched.
+def row($name; $labels):
+  def cell: gsub("[\\s|]+"; " ");
+  "| \($name | cell) | \($labels | join(", ") | cell) |";
+
+# Markdown table rows for the components that use a license on the list, each
+# with the licenses that were matched.
 def forbidden_rows($list):
   entries($list) as $entries
   | .components[]?
   | .name as $name
-  | [license_values | select(blocking($entries) != [])]
-  | unique
+  | [licenses | select(blocking($entries) != []) | stated] | unique
   | select(length > 0)
-  | "| \($name) | \(join(", ")) |";
+  | row($name; .);
+
+# The same for all components with their licenses.
+def license_rows:
+  .components[]? | .name as $name | stated_licenses | select(length > 0) | row($name; .);

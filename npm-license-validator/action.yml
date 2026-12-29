@@ -108,7 +108,7 @@ runs:
         echo "components_with_licenses=$COMPONENTS_WITH_LICENSES" >> "$GITHUB_OUTPUT"
 
         if ! LICENSES_FOUND=$(jq -c -L "$GITHUB_ACTION_PATH/../lib" \
-          'include "forbidden-licenses"; [.components[]? | license_values] | unique' "$SBOM_FILE"); then
+          'include "forbidden-licenses"; [.components[]? | stated_licenses[]] | unique' "$SBOM_FILE"); then
           echo "::error::Could not read the licenses from $SBOM_FILE"
           exit 1
         fi
@@ -124,12 +124,12 @@ runs:
       shell: bash
       env:
         FORBIDDEN_LICENSES: ${{ inputs.forbidden_licenses }}
-        LICENSES_FOUND: ${{ steps.extract-licenses.outputs.licenses_found }}
+        SBOM_FILE: ${{ steps.validate-sbom.outputs.sbom_file }}
       run: |
         # An error here must not read as "nothing forbidden".
         if ! FORBIDDEN_LIST=$(jq -nr -L "$GITHUB_ACTION_PATH/../lib" --arg list "$FORBIDDEN_LICENSES" \
-          'include "forbidden-licenses"; input | forbidden_entries($list) | join(";")' <<< "$LICENSES_FOUND"); then
-          echo "::error::Could not check the found licenses against '$FORBIDDEN_LICENSES'"
+          'include "forbidden-licenses"; input | forbidden_entries($list) | join(";")' "$SBOM_FILE"); then
+          echo "::error::Could not check the licenses in $SBOM_FILE against '$FORBIDDEN_LICENSES'"
           exit 1
         fi
         FORBIDDEN_DETAILS="${FORBIDDEN_LIST//;/, }"
@@ -203,7 +203,7 @@ runs:
           echo "| License | Component Count |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---------|-----------------|" >> "$GITHUB_STEP_SUMMARY"
 
-          jq -r -L "$GITHUB_ACTION_PATH/../lib" 'include "forbidden-licenses"; .components[]? | license_values' \
+          jq -r -L "$GITHUB_ACTION_PATH/../lib" 'include "forbidden-licenses"; .components[]? | stated_licenses[]' \
             "$SBOM_FILE" 2>/dev/null | sort | uniq -c | sort -rn | while read -r count license; do
             if [[ -n "$license" && -n "$count" ]]; then
               echo "| $license | $count |" >> "$GITHUB_STEP_SUMMARY"
@@ -217,7 +217,7 @@ runs:
           echo "|-----------|---------|" >> "$GITHUB_STEP_SUMMARY"
 
           jq -r -L "$GITHUB_ACTION_PATH/../lib" \
-            'include "forbidden-licenses"; .components[]? | .name as $name | [license_values] | select(length > 0) | "| \($name) | \(join(", ")) |"' \
+            'include "forbidden-licenses"; license_rows' \
             "$SBOM_FILE" 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || echo "| No detailed license information available | N/A |" >> "$GITHUB_STEP_SUMMARY"
         else
           echo "No license information found in the scanned components." >> "$GITHUB_STEP_SUMMARY"

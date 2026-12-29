@@ -48,11 +48,18 @@ expect() { # desc got want
   fi
 }
 
-# check runs the deciding step for one (found, forbidden) pair and compares the
-# two outputs a caller sees.
+# check runs the deciding step on an SBOM with the found license entries and
+# compares the two outputs a caller sees. An entry is an identifier, or the kind
+# and the text: "name:GPL-3.0 or later", "expression:MIT OR GPL-2.0".
 check() { # desc found forbidden want_found want_details
+  jq -n --argjson found "$2" --arg action "$action" '
+    [$found[] | if startswith("name:") then {license: {name: .[5:]}}
+                elif startswith("expression:") then {expression: .[11:]}
+                else {license: {id: .}} end] as $licenses
+    | {components: [{name: "lib"} + if $action == "npm-license-validator"
+        then {licenses: $licenses} else {evidence: {licenses: $licenses}} end]}' > "$SBOM_FILE"
   : > "$GITHUB_OUTPUT"
-  LICENSES_FOUND="$2" FORBIDDEN_LICENSES="$3" run_step "$work/$action.check.sh" > /dev/null
+  FORBIDDEN_LICENSES="$3" run_step "$work/$action.check.sh" > /dev/null
   expect "$1" "$(sed -n 's/^forbidden_found=//p; s/^forbidden_details=/|/p' "$GITHUB_OUTPUT" | tr -d '\n')" "$4|$5"
 }
 
@@ -80,19 +87,28 @@ for action in go-license-validator npm-license-validator; do
 
   # A combined license is forbidden if no choice is left without a forbidden
   # part. All entries count together: two forbidden choices are no way out.
-  check "AND needs every part" '["Apache-2.0 AND GPL-2.0"]' 'GPL' true 'GPL'
-  check "OR is a free choice" '["(MIT OR GPL-3.0-or-later)"]' 'GPL;AGPL' false ''
-  check "OR with only forbidden choices is caught" '["GPL-2.0 OR AGPL-3.0"]' 'GPL;AGPL' true 'GPL, AGPL'
-  check "AND binds stronger than OR" '["MIT OR Apache-2.0 AND GPL-2.0"]' 'GPL' false ''
-  check "parentheses come first" '["(MIT OR Apache-2.0) AND GPL-2.0"]' 'GPL' true 'GPL'
-  check "only the forbidding entry is reported" '["GPL-2.0 AND (MIT OR AGPL-3.0)"]' 'GPL;AGPL' true 'GPL'
-  check "WITH exception matches the base" '["GPL-2.0-or-later WITH GCC-exception-3.1"]' 'GPL' true 'GPL'
-  check "an exception can be one of two choices" '["GPL-2.0 WITH GCC-exception-3.1 OR MIT"]' 'GPL' false ''
-  check "lower case operators work" '["mit or gpl-2.0"]' 'GPL' false ''
-  # Text that is no expression offers no choice that could be relied on.
-  check "every word of a free text counts" '["GPL-3.0 (see COPYING)"]' 'GPL' true 'GPL'
-  check "a broken expression counts as text" '["(MIT OR GPL-3.0"]' 'GPL' true 'GPL'
-  check "a free text without a match passes" '["SEE LICENSE IN LICENSE.md"]' 'GPL' false ''
+  check "AND needs every part" '["expression:Apache-2.0 AND GPL-2.0"]' 'GPL' true 'GPL'
+  check "OR is a free choice" '["expression:(MIT OR GPL-3.0-or-later)"]' 'GPL;AGPL' false ''
+  check "OR with only forbidden choices is caught" '["expression:GPL-2.0 OR AGPL-3.0"]' 'GPL;AGPL' true 'GPL, AGPL'
+  check "AND binds stronger than OR" '["expression:MIT OR Apache-2.0 AND GPL-2.0"]' 'GPL' false ''
+  check "parentheses come first" '["expression:(MIT OR Apache-2.0) AND GPL-2.0"]' 'GPL' true 'GPL'
+  check "nested parentheses work" '["expression:((GPL-2.0 OR (MIT)) AND (ISC OR AGPL-3.0))"]' 'GPL;AGPL' false ''
+  check "only the forbidding entry is reported" '["expression:GPL-2.0 AND (MIT OR AGPL-3.0)"]' 'GPL;AGPL' true 'GPL'
+  check "WITH exception matches the base" '["expression:GPL-2.0-or-later WITH GCC-exception-3.1"]' 'GPL' true 'GPL'
+  check "an exception can be one of two choices" '["expression:GPL-2.0 WITH GCC-exception-3.1 OR MIT"]' 'GPL' false ''
+  check "a choice does not excuse another license entry" '["expression:MIT OR GPL-2.0", "GPL-3.0"]' 'GPL' true 'GPL'
+
+  # Only an expression offers a choice. In a name every word counts, however
+  # much it reads like one, and the same goes for a broken expression.
+  check "a name offers no choice" '["name:GPL-3.0 or later"]' 'GPL' true 'GPL'
+  check "a name with OR offers no choice" '["name:GPL-3.0 OR Commercial"]' 'GPL' true 'GPL'
+  check "every word of a name counts" '["name:GPL-3.0 (see COPYING)"]' 'GPL' true 'GPL'
+  check "a name without a match passes" '["name:SEE LICENSE IN LICENSE.md"]' 'GPL' false ''
+  for broken in '(MIT OR GPL-3.0' 'GPL-3.0 or later' 'GPL-3.0 OR MIT WITH' 'MIT WITH' 'MIT GPL-3.0' 'GPL-3.0 OR' 'MIT WITH (GPL-3.0)' 'GPL-3.0 OR )' ; do
+    want='true|GPL'
+    [[ "$broken" == *GPL* ]] || want='false|'
+    check "broken expression '$broken' counts as text" "$(jq -nc --arg e "expression:$broken" '[$e]')" 'GPL' "${want%|*}" "${want#*|}"
+  done
 
   # The identifiers the README documents must keep working, including against
   # the modern -only / -or-later spellings they predate.
@@ -109,13 +125,16 @@ for action in go-license-validator npm-license-validator; do
   check "every matched family is reported" '["GPL-2.0","AGPL-3.0"]' 'GPL;AGPL' true 'GPL, AGPL'
 
   # A failing check must fail the step. Reporting "nothing forbidden" would let
-  # the build pass without a check. The first input makes jq stop with an error
-  # (a number is no license), the second cannot be parsed, the third is missing.
-  for broken in '[5]' '["MIT"' ''; do
+  # the build pass without a check: a license that is a number, text that cannot
+  # be parsed, an empty file and a missing one.
+  for broken in '{"components":[{"licenses":[{"license":{"id":5}}]}]}' '{"components":[' '' missing; do
     : > "$GITHUB_OUTPUT"
+    printf '%s' "$broken" > "$SBOM_FILE"
+    [[ "$broken" != missing ]] || SBOM_FILE="$work/missing.json"
     status=0
-    LICENSES_FOUND="$broken" FORBIDDEN_LICENSES='GPL' run_step "$work/$action.check.sh" > /dev/null 2>&1 || status=$?
-    expect "check stops on unusable input '$broken'" "$status|$(grep -c forbidden_found "$GITHUB_OUTPUT" || true)" '1|0'
+    FORBIDDEN_LICENSES='GPL' run_step "$work/$action.check.sh" > /dev/null 2>&1 || status=$?
+    SBOM_FILE="$work/$action.sbom.json"
+    expect "check stops on an unusable SBOM '$broken'" "$status|$(grep -c forbidden_found "$GITHUB_OUTPUT" || true)" '1|0'
   done
 
   echo '{"components":["a"]}' > "$SBOM_FILE"
@@ -125,10 +144,10 @@ for action in go-license-validator npm-license-validator; do
   expect "extraction stops on an SBOM it cannot read" "$status|$(grep -c licenses_found "$GITHUB_OUTPUT" || true)" '1|0'
 
   # cyclonedx-npm states a combined license as "expression", not as a license.
-  echo '{"components":[{"name":"a","licenses":[{"expression":"(MIT OR GPL-3.0)"}]},{"name":"b","evidence":{"licenses":[{"license":{"name":"Custom"}}]}},{"name":"c"}]}' > "$SBOM_FILE"
+  echo '{"components":[{"name":"a","licenses":[{"expression":"(MIT OR GPL-3.0)"}]},{"name":"b","evidence":{"licenses":[{"license":{"name":"Custom"}}]}},{"name":"c"},{"name":"d","licenses":[],"evidence":{"licenses":[{"license":{"id":"ISC"}}]}},{"name":"e","licenses":[{"license":{"id":"MIT"}}],"evidence":{"licenses":[{"license":{"id":"GPL-2.0"}}]}}]}' > "$SBOM_FILE"
   : > "$GITHUB_OUTPUT"
   run_step "$work/$action.extract.sh" > /dev/null
-  expect "expressions and names are read" "$(sed -n 's/^licenses_found=//p' "$GITHUB_OUTPUT")" '["(MIT OR GPL-3.0)","Custom"]'
+  expect "every kind of entry is read, from both places" "$(sed -n 's/^licenses_found=//p' "$GITHUB_OUTPUT")" '["(MIT OR GPL-3.0)","Custom","GPL-2.0","ISC","MIT"]'
 
   # The table names the components behind a match, one row each.
   python3 - "$action" "$SBOM_FILE" <<'PY'
@@ -143,6 +162,7 @@ found = {
     "lib-choice": ["MIT OR GPL-2.0"],
     "lib-lesser": ["LGPL-3.0"],
     "lib-mit": ["MIT"],
+    "lib|cell": ["MIT"],
 }
 components = []
 for name, ids in found.items():
@@ -152,11 +172,12 @@ for name, ids in found.items():
 json.dump({"bomFormat": "CycloneDX", "components": components}, open(out, "w"))
 PY
   : > "$GITHUB_STEP_SUMMARY"
-  FORBIDDEN_FOUND=true FORBIDDEN_DETAILS='GPL, AGPL' FORBIDDEN_LIST='GPL;AGPL' LICENSES_FOUND='[]' \
-    COMPONENTS_WITH_LICENSES=7 TOTAL_COMPONENTS=7 WORKING_DIRECTORY=. \
+  FORBIDDEN_FOUND=true FORBIDDEN_DETAILS='GPL, AGPL' FORBIDDEN_LIST='GPL;AGPL' LICENSES_FOUND='["MIT"]' \
+    COMPONENTS_WITH_LICENSES=8 TOTAL_COMPONENTS=8 WORKING_DIRECTORY=. \
     run_step "$work/$action.report.sh" > /dev/null
   expect "report shows every license of a component" \
-    "$(grep -c '^| lib-two | AGPL-3.0, MIT, GPL-2.0-or-later |$' "$GITHUB_STEP_SUMMARY")" '1'
+    "$(grep -c '^| lib-two | AGPL-3.0, GPL-2.0-or-later, MIT |$' "$GITHUB_STEP_SUMMARY")" '1'
+  expect "a name cannot break the table" "$(grep -c '^| lib cell | MIT |$' "$GITHUB_STEP_SUMMARY")" '1'
   expect "report lists the components behind a family match" \
     "$(sed -n '/| Component | Forbidden License |/,/^$/p' "$GITHUB_STEP_SUMMARY" | grep '^| lib' | tr '\n' ' ')" \
     '| lib-only | GPL-3.0-only | | lib-exact | GPL | | lib-two | AGPL-3.0, GPL-2.0-or-later | | lib-both | MIT AND GPL-2.0 | '

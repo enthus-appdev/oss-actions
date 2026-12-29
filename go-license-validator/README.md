@@ -59,8 +59,9 @@ identifier in a dependency's SPDX expression:
   `GPL-2.0 OR AGPL-3.0` is by `GPL;AGPL`.
 - An exception does not change the license: `GPL` catches
   `GPL-2.0-or-later WITH GCC-exception-3.1`.
-- In a text that is no SPDX expression, such as `GPL-3.0 (see COPYING)`, every word
-  counts.
+- Only an SPDX expression with `AND` / `OR` in upper case offers a choice. In any
+  other text every word counts, so `GPL` catches `GPL-3.0 or later` and
+  `GPL-3.0 (see COPYING)`.
 
 An entry naming a full identifier (`GPL-3.0`) still works, and also matches the
 modern `-only` / `-or-later` spellings that identifier predates.
